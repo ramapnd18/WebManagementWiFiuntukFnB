@@ -1,6 +1,10 @@
 import { Controller, Get, Param, UseGuards } from '@nestjs/common';
 import { MonitoringService } from './monitoring.service.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { RolesGuard } from '../auth/guards/roles.guard.js';
+import { Roles } from '../auth/decorators/roles.decorator.js';
+import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
+import { type AuthUser } from '../../common/scope.util.js';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -10,7 +14,7 @@ import {
 
 @ApiTags('Monitoring')
 @ApiBearerAuth('access-token')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('monitoring')
 export class MonitoringController {
   constructor(private readonly monitoringService: MonitoringService) {}
@@ -25,8 +29,12 @@ export class MonitoringController {
   @ApiResponse({ status: 200, description: 'Snapshot monitoring berhasil diambil.' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 404, description: 'Router tidak ditemukan.' })
-  async getSnapshot(@Param('serverId') serverId: string) {
-    return this.monitoringService.getSnapshot(serverId);
+  @Roles('TEKNISI', 'SUPER_ADMIN')
+  async getSnapshot(
+    @CurrentUser() user: AuthUser,
+    @Param('serverId') serverId: string,
+  ) {
+    return this.monitoringService.getSnapshot(serverId, user);
   }
 
   @Get('active/:serverId')
@@ -42,8 +50,12 @@ export class MonitoringController {
   })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 404, description: 'Router tidak ditemukan.' })
-  async getActiveUsers(@Param('serverId') serverId: string) {
-    return this.monitoringService.getActiveUsers(serverId);
+  @Roles('TEKNISI', 'SUPER_ADMIN')
+  async getActiveUsers(
+    @CurrentUser() user: AuthUser,
+    @Param('serverId') serverId: string,
+  ) {
+    return this.monitoringService.getActiveUsers(serverId, user);
   }
 
   @Get('resources/:serverId')
@@ -59,8 +71,12 @@ export class MonitoringController {
   })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 404, description: 'Router tidak ditemukan.' })
-  async getRouterResources(@Param('serverId') serverId: string) {
-    return this.monitoringService.getRouterResources(serverId);
+  @Roles('TEKNISI', 'SUPER_ADMIN')
+  async getRouterResources(
+    @CurrentUser() user: AuthUser,
+    @Param('serverId') serverId: string,
+  ) {
+    return this.monitoringService.getRouterResources(serverId, user);
   }
 
   @Get('traffic/:serverId')
@@ -76,7 +92,12 @@ export class MonitoringController {
   })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 404, description: 'Router tidak ditemukan.' })
-  async getRouterTraffic(@Param('serverId') serverId: string) {
-    return this.monitoringService.getRouterTraffic(serverId);
+  // Owner BOLEH lihat trafik TX/RX router miliknya (read-only)
+  @Roles('OWNER', 'TEKNISI', 'SUPER_ADMIN')
+  async getRouterTraffic(
+    @CurrentUser() user: AuthUser,
+    @Param('serverId') serverId: string,
+  ) {
+    return this.monitoringService.getRouterTraffic(serverId, user);
   }
 }

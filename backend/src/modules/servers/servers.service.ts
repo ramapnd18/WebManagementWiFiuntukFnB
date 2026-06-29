@@ -8,10 +8,16 @@ import {
 import { PrismaService } from '../prisma/prisma.service.js';
 import { MikrotikService } from '../mikrotik/mikrotik.service.js';
 import { ActivityLogService } from '../activity-log/activity-log.service.js';
+import { BillingService } from '../billing/billing.service.js';
 import { CreateServerDto } from './dto/create-server.dto.js';
 import { UpdateServerDto } from './dto/update-server.dto.js';
 import { TestConnectionDto } from './dto/test-connection.dto.js';
 import { encryptSecret, decryptSecret } from '../../common/crypto.util.js';
+import {
+  type AuthUser,
+  serverScopeWhere,
+  assertOwnerAccess,
+} from '../../common/scope.util.js';
 
 @Injectable()
 export class ServersService {
@@ -19,6 +25,7 @@ export class ServersService {
     private readonly prisma: PrismaService,
     private readonly mikrotikService: MikrotikService,
     private readonly activityLogService: ActivityLogService,
+    private readonly billingService: BillingService,
   ) {}
 
   /** Buang field password dari objek server sebelum dikirim ke klien. */
@@ -27,12 +34,15 @@ export class ServersService {
     return safe;
   }
 
-  async create(createServerDto: CreateServerDto) {
+  async create(createServerDto: CreateServerDto, ownerId: string) {
     const { name, host, port, username, password, useSSL } = createServerDto;
 
-    // Check if host already registered
+    // Validasi kuota paket langganan sebelum menambah router
+    await this.billingService.assertCanAddRouter(ownerId);
+
+    // Cek duplikat host per-owner (isolasi antar tenant)
     const existingServer = await this.prisma.mikrotikServer.findFirst({
-      where: { host },
+      where: { host, ownerId },
     });
     if (existingServer) {
       throw new BadRequestException(
@@ -44,6 +54,7 @@ export class ServersService {
 
     const server = await this.prisma.mikrotikServer.create({
       data: {
+        ownerId,
         name,
         host,
         port: defaultPort,
@@ -64,25 +75,28 @@ export class ServersService {
     return this.stripPassword(server);
   }
 
-  async findAll() {
+  async findAll(user: AuthUser) {
+    // Scoping: SUPER_ADMIN semua, OWNER/TEKNISI hanya router miliknya
     const servers = await this.prisma.mikrotikServer.findMany({
+      where: serverScopeWhere(user),
       orderBy: { createdAt: 'desc' },
     });
     return servers.map((s) => this.stripPassword(s));
   }
 
-  async findOne(id: string) {
+  async findOne(id: string, user: AuthUser) {
     const server = await this.prisma.mikrotikServer.findUnique({
       where: { id },
     });
     if (!server) {
       throw new NotFoundException(`Router dengan ID ${id} tidak ditemukan`);
     }
+    assertOwnerAccess(user, server.ownerId);
     return this.stripPassword(server);
   }
 
-  async update(id: string, updateServerDto: UpdateServerDto) {
-    await this.findOne(id);
+  async update(id: string, updateServerDto: UpdateServerDto, user: AuthUser) {
+    await this.findOne(id, user);
 
     if (updateServerDto.host) {
       const existingServer = await this.prisma.mikrotikServer.findFirst({
@@ -122,19 +136,20 @@ export class ServersService {
     return this.stripPassword(updated);
   }
 
-  async remove(id: string) {
-    await this.findOne(id);
+  async remove(id: string, user: AuthUser) {
+    await this.findOne(id, user);
     return this.prisma.mikrotikServer.delete({
       where: { id },
     });
   }
 
-  async testConnection(id: string) {
+  async testConnection(id: string, user: AuthUser) {
     // Baca row mentah (password masih terenkripsi) lalu dekripsi untuk dipakai.
     const server = await this.prisma.mikrotikServer.findUnique({ where: { id } });
     if (!server) {
       throw new NotFoundException(`Router dengan ID ${id} tidak ditemukan`);
     }
+    assertOwnerAccess(user, server.ownerId);
 
     const result = await this.mikrotikService.testConnection(
       server.host,
@@ -199,8 +214,11 @@ export class ServersService {
    * di DB, lalu kembalikan daftar server terbaru (password di-strip).
    * Dipakai polling terpusat di frontend agar status tidak stale.
    */
-  async refreshAllStatus() {
-    const servers = await this.prisma.mikrotikServer.findMany();
+  async refreshAllStatus(user: AuthUser) {
+    // Scoping: hanya refresh router milik user (SUPER_ADMIN = semua)
+    const servers = await this.prisma.mikrotikServer.findMany({
+      where: serverScopeWhere(user),
+    });
 
     // Tes koneksi semua server secara paralel
     await Promise.all(
@@ -221,6 +239,6 @@ export class ServersService {
     );
 
     // Ambil ulang daftar terbaru (status sudah diperbarui)
-    return this.findAll();
+    return this.findAll(user);
   }
 }

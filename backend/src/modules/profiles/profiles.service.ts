@@ -11,6 +11,11 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { MikrotikService } from '../mikrotik/mikrotik.service.js';
 import { CreateProfileDto } from './dto/create-profile.dto.js';
 import { UpdateProfileDto } from './dto/update-profile.dto.js';
+import {
+  type AuthUser,
+  serverScopeWhere,
+  assertOwnerAccess,
+} from '../../common/scope.util.js';
 
 @Injectable()
 export class ProfilesService {
@@ -19,7 +24,7 @@ export class ProfilesService {
     private readonly mikrotikService: MikrotikService,
   ) {}
 
-  async create(createProfileDto: CreateProfileDto) {
+  async create(createProfileDto: CreateProfileDto, user: AuthUser) {
     const {
       serverId,
       name,
@@ -40,6 +45,7 @@ export class ProfilesService {
         `Router dengan ID ${serverId} tidak ditemukan`,
       );
     }
+    assertOwnerAccess(user, server.ownerId);
 
     // Check unique name on this server
     const existing = await this.prisma.hotspotProfile.findUnique({
@@ -89,14 +95,15 @@ export class ProfilesService {
     });
   }
 
-  async findAll() {
+  async findAll(user: AuthUser) {
     return this.prisma.hotspotProfile.findMany({
+      where: { server: serverScopeWhere(user) },
       include: { server: { select: { name: true } } },
       orderBy: { createdAt: 'desc' },
     });
   }
 
-  async findOne(id: string) {
+  async findOne(id: string, user: AuthUser) {
     const profile = await this.prisma.hotspotProfile.findUnique({
       where: { id },
       include: { server: true },
@@ -106,11 +113,12 @@ export class ProfilesService {
         `Profil Hotspot dengan ID ${id} tidak ditemukan`,
       );
     }
+    assertOwnerAccess(user, profile.server.ownerId);
     return profile;
   }
 
-  async update(id: string, updateProfileDto: UpdateProfileDto) {
-    const profile = await this.findOne(id);
+  async update(id: string, updateProfileDto: UpdateProfileDto, user: AuthUser) {
+    const profile = await this.findOne(id, user);
     const { name, rateLimit, sessionTimeout, idleTimeout, sharedUsers } =
       updateProfileDto;
 
@@ -171,8 +179,8 @@ export class ProfilesService {
     return updated;
   }
 
-  async remove(id: string) {
-    const profile = await this.findOne(id);
+  async remove(id: string, user: AuthUser) {
+    const profile = await this.findOne(id, user);
 
     // Hapus di MikroTik router
     try {
@@ -196,7 +204,7 @@ export class ProfilesService {
   /**
    * Mengambil profile yang sudah ada di CHR dan menyimpannya ke database
    */
-  async syncFromRouter(serverId: string) {
+  async syncFromRouter(serverId: string, user: AuthUser) {
     const server = await this.prisma.mikrotikServer.findUnique({
       where: { id: serverId },
     });
@@ -205,6 +213,7 @@ export class ProfilesService {
         `Router dengan ID ${serverId} tidak ditemukan`,
       );
     }
+    assertOwnerAccess(user, server.ownerId);
 
     // 1. Ambil data dari MikroTik secara real-time (DI LUAR transaksi DB).
     //    usersFetchOk menandai apakah daftar user berhasil ditarik — penting agar

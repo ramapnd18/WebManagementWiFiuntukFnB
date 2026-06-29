@@ -2,6 +2,11 @@ import { Injectable, BadRequestException, NotFoundException } from '@nestjs/comm
 import { PrismaService } from '../prisma/prisma.service.js';
 import { MikrotikService } from '../mikrotik/mikrotik.service.js';
 import { ActivityLogService } from '../activity-log/activity-log.service.js';
+import {
+  type AuthUser,
+  serverScopeWhere,
+  assertOwnerAccess,
+} from '../../common/scope.util.js';
 
 @Injectable()
 export class AiService {
@@ -150,7 +155,7 @@ ${configJson}`;
   /**
    * Ambil konfigurasi hotspot dari MikroTik dan kirim ke LLM untuk dianalisis.
    */
-  async analyzeServer(serverId: string, provider: string): Promise<any> {
+  async analyzeServer(serverId: string, provider: string, user: AuthUser): Promise<any> {
 
     const server = await this.prisma.mikrotikServer.findUnique({
       where: { id: serverId },
@@ -158,6 +163,7 @@ ${configJson}`;
     if (!server) {
       throw new NotFoundException(`Router dengan ID ${serverId} tidak ditemukan`);
     }
+    assertOwnerAccess(user, server.ownerId);
 
     // 1. Tarik data konfigurasi
     let configData;
@@ -214,8 +220,9 @@ ${configJson}`;
   /**
    * Ambil semua laporan AI dari database.
    */
-  async getReports() {
+  async getReports(user: AuthUser) {
     return this.prisma.aiReport.findMany({
+      where: { server: serverScopeWhere(user) },
       include: {
         server: { select: { name: true, host: true } }
       },
@@ -226,30 +233,33 @@ ${configJson}`;
   /**
    * Ambil satu laporan AI berdasarkan ID.
    */
-  async getReportById(reportId: string) {
-    const report = await this.prisma.aiReport.findUnique({ 
+  async getReportById(reportId: string, user: AuthUser) {
+    const report = await this.prisma.aiReport.findUnique({
       where: { id: reportId },
       include: {
-        server: { select: { name: true, host: true } }
+        server: { select: { name: true, host: true, ownerId: true } }
       }
     });
-    
+
     if (!report) {
       throw new NotFoundException(`Laporan dengan ID ${reportId} tidak ditemukan`);
     }
+    assertOwnerAccess(user, report.server.ownerId);
     return report;
   }
 
   /**
    * Hapus satu laporan AI berdasarkan ID.
    */
-  async deleteReport(reportId: string) {
+  async deleteReport(reportId: string, user: AuthUser) {
     const report = await this.prisma.aiReport.findUnique({
       where: { id: reportId },
+      include: { server: { select: { ownerId: true } } },
     });
     if (!report) {
       throw new NotFoundException(`Laporan dengan ID ${reportId} tidak ditemukan`);
     }
+    assertOwnerAccess(user, report.server.ownerId);
 
     await this.prisma.aiReport.delete({ where: { id: reportId } });
 
@@ -267,8 +277,11 @@ ${configJson}`;
   /**
    * Hapus SEMUA laporan AI (clear riwayat).
    */
-  async deleteAllReports() {
-    const result = await this.prisma.aiReport.deleteMany({});
+  async deleteAllReports(user: AuthUser) {
+    // Scoping: hanya hapus laporan dari router milik user
+    const result = await this.prisma.aiReport.deleteMany({
+      where: { server: serverScopeWhere(user) },
+    });
 
     await this.activityLogService.logAction({
       action: 'AI_ANALYSIS_DELETED',
@@ -281,5 +294,243 @@ ${configJson}`;
       deletedCount: result.count,
       message: `${result.count} laporan berhasil dihapus`,
     };
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // AI CHAT WIDGET (kontekstual, multi-turn)
+  // ───────────────────────────────────────────────────────────────────────────
+
+  /** Dispatch ke provider LLM sesuai argumen / env LLM_PROVIDER (default gemini). */
+  private async callLLM(prompt: string, provider?: string): Promise<string> {
+    const ap =
+      provider?.toLowerCase() ||
+      process.env.LLM_PROVIDER?.toLowerCase() ||
+      'gemini';
+    if (ap === 'openrouter') return this.callOpenRouter(prompt);
+    if (ap === 'openai') return this.callOpenAI(prompt);
+    if (ap === 'anthropic') return this.callAnthropic(prompt);
+    return this.callGemini(prompt);
+  }
+
+  /**
+   * Bangun blok konteks dari DATA MILIK USER (ter-scope): daftar router + status,
+   * aktivitas terbaru, laporan AI terakhir, dan (bila serverId) konfigurasi live router.
+   */
+  private async buildChatContext(
+    user: AuthUser,
+    serverId?: string,
+  ): Promise<string> {
+    const scope = serverScopeWhere(user); // {} (super) | { ownerId }
+    const serverWhere = serverId ? { id: serverId } : scope;
+
+    const servers = await this.prisma.mikrotikServer.findMany({
+      where: serverWhere,
+      select: {
+        name: true,
+        host: true,
+        lastStatus: true,
+        lastCheckedAt: true,
+        hotspotName: true,
+      },
+      take: 20,
+    });
+
+    const logWhere = serverId
+      ? { serverId }
+      : user.role === 'SUPER_ADMIN'
+        ? {}
+        : { server: scope };
+    const logs = await this.prisma.activityLog.findMany({
+      where: logWhere,
+      orderBy: { createdAt: 'desc' },
+      take: 15,
+      select: {
+        action: true,
+        detail: true,
+        createdAt: true,
+        server: { select: { name: true } },
+      },
+    });
+
+    const reportWhere = serverId
+      ? { serverId }
+      : user.role === 'SUPER_ADMIN'
+        ? {}
+        : { server: scope };
+    const report = await this.prisma.aiReport.findFirst({
+      where: reportWhere,
+      orderBy: { createdAt: 'desc' },
+      select: {
+        resultMd: true,
+        createdAt: true,
+        server: { select: { name: true } },
+      },
+    });
+
+    let liveConfig = '';
+    if (serverId) {
+      try {
+        const cfg = await this.mikrotikService.getFullConfig(serverId);
+        liveConfig = JSON.stringify(cfg).slice(0, 4000);
+      } catch (err: any) {
+        liveConfig = `(Tidak dapat menarik konfigurasi live dari router: ${err.message})`;
+      }
+    }
+
+    const lines: string[] = ['=== KONTEKS JARINGAN MILIK USER ==='];
+    lines.push(`Jumlah router: ${servers.length}`);
+    for (const s of servers) {
+      lines.push(
+        `- ${s.name} (${s.host}) | status: ${s.lastStatus} | cek terakhir: ${s.lastCheckedAt ? new Date(s.lastCheckedAt).toISOString() : '-'}${s.hotspotName ? ` | hotspot: ${s.hotspotName}` : ''}`,
+      );
+    }
+    if (logs.length) {
+      lines.push('\nAktivitas terbaru:');
+      for (const l of logs) {
+        lines.push(
+          `- [${new Date(l.createdAt).toISOString()}] ${l.action}${l.server ? ` @${l.server.name}` : ''}${l.detail ? `: ${l.detail}` : ''}`,
+        );
+      }
+    }
+    if (report) {
+      lines.push(
+        `\nAnalisis AI terakhir${report.server ? ` (${report.server.name})` : ''} pada ${new Date(report.createdAt).toISOString()}:`,
+      );
+      lines.push(report.resultMd.slice(0, 2000));
+    }
+    if (liveConfig) {
+      lines.push('\nKonfigurasi live router (ringkas):');
+      lines.push(liveConfig);
+    }
+    lines.push('=== AKHIR KONTEKS ===');
+    return lines.join('\n');
+  }
+
+  /**
+   * Endpoint chat utama. Menyuntik konteks jaringan user ke prompt, mempertahankan
+   * riwayat percakapan (multi-turn), lalu memanggil LLM. Gagal LLM → tidak ada data tersimpan.
+   */
+  async chat(
+    dto: { question: string; serverId?: string; sessionId?: string },
+    user: AuthUser,
+  ) {
+    // 1. Validasi & scoping router (bila ada)
+    if (dto.serverId) {
+      const server = await this.prisma.mikrotikServer.findUnique({
+        where: { id: dto.serverId },
+        select: { id: true, ownerId: true },
+      });
+      if (!server) {
+        throw new NotFoundException(
+          `Router dengan ID ${dto.serverId} tidak ditemukan`,
+        );
+      }
+      assertOwnerAccess(user, server.ownerId);
+    }
+
+    // 2. Muat sesi (bila lanjutan) + pastikan milik user
+    let session: { id: string } | null = null;
+    let history: { role: string; content: string }[] = [];
+    if (dto.sessionId) {
+      const s = await this.prisma.aiChatSession.findUnique({
+        where: { id: dto.sessionId },
+        include: { messages: { orderBy: { createdAt: 'asc' } } },
+      });
+      if (!s || s.userId !== user.id) {
+        throw new NotFoundException('Sesi chat tidak ditemukan');
+      }
+      session = { id: s.id };
+      history = s.messages.map((m) => ({ role: m.role, content: m.content }));
+    }
+
+    // 3. Bangun konteks dari data user
+    const context = await this.buildChatContext(user, dto.serverId);
+
+    // 4. Rakit prompt: persona + konteks + riwayat + pertanyaan
+    const sys =
+      'Anda adalah asisten AI ahli jaringan & MikroTik untuk layanan WiFi Hotspot FnB. ' +
+      'Jawab ringkas, akurat, dan praktis dalam Bahasa Indonesia BERDASARKAN konteks kondisi ' +
+      'jaringan user di bawah. Bila informasi tidak ada di konteks, katakan dengan jujur.';
+    const historyText = history
+      .map((m) => `${m.role === 'USER' ? 'User' : 'Asisten'}: ${m.content}`)
+      .join('\n');
+    const prompt = [sys, '', context, '', historyText, `User: ${dto.question}`, 'Asisten:']
+      .filter((x) => x !== '')
+      .join('\n');
+
+    // 5. Panggil LLM (gagal → tidak ada yang disimpan)
+    let answer: string;
+    try {
+      answer = await this.callLLM(prompt);
+    } catch (err: any) {
+      throw new BadRequestException(`Gagal memanggil AI: ${err.message}`);
+    }
+
+    // 6. Simpan transaksional: buat sesi (bila baru) + pesan user & asisten
+    const saved = await this.prisma.$transaction(async (db) => {
+      const s = session
+        ? session
+        : await db.aiChatSession.create({
+            data: {
+              userId: user.id,
+              serverId: dto.serverId ?? null,
+              title: dto.question.slice(0, 60),
+            },
+          });
+      await db.aiChatMessage.create({
+        data: { sessionId: s.id, role: 'USER', content: dto.question },
+      });
+      await db.aiChatMessage.create({
+        data: { sessionId: s.id, role: 'ASSISTANT', content: answer },
+      });
+      await db.aiChatSession.update({
+        where: { id: s.id },
+        data: { updatedAt: new Date() },
+      });
+      return s;
+    });
+
+    return { sessionId: saved.id, answer, serverId: dto.serverId ?? null };
+  }
+
+  /** Daftar sesi chat milik user (terbaru dulu). */
+  async listSessions(user: AuthUser) {
+    return this.prisma.aiChatSession.findMany({
+      where: { userId: user.id },
+      orderBy: { updatedAt: 'desc' },
+      select: {
+        id: true,
+        title: true,
+        serverId: true,
+        createdAt: true,
+        updatedAt: true,
+        _count: { select: { messages: true } },
+      },
+    });
+  }
+
+  /** Detail sesi + pesan (hanya milik user). */
+  async getSession(id: string, user: AuthUser) {
+    const s = await this.prisma.aiChatSession.findUnique({
+      where: { id },
+      include: { messages: { orderBy: { createdAt: 'asc' } } },
+    });
+    if (!s || s.userId !== user.id) {
+      throw new NotFoundException('Sesi chat tidak ditemukan');
+    }
+    return s;
+  }
+
+  /** Hapus sesi chat (hanya milik user). */
+  async deleteSession(id: string, user: AuthUser) {
+    const s = await this.prisma.aiChatSession.findUnique({
+      where: { id },
+      select: { userId: true },
+    });
+    if (!s || s.userId !== user.id) {
+      throw new NotFoundException('Sesi chat tidak ditemukan');
+    }
+    await this.prisma.aiChatSession.delete({ where: { id } });
+    return { success: true, message: 'Sesi chat dihapus' };
   }
 }

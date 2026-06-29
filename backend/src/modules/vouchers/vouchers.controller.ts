@@ -18,6 +18,10 @@ import { VouchersService } from './vouchers.service.js';
 import { GenerateSingleDto } from './dto/generate-single.dto.js';
 import { GenerateBatchDto } from './dto/generate-batch.dto.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { RolesGuard } from '../auth/guards/roles.guard.js';
+import { Roles } from '../auth/decorators/roles.decorator.js';
+import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
+import { type AuthUser } from '../../common/scope.util.js';
 import type { Response } from 'express';
 
 @ApiTags('Vouchers')
@@ -26,45 +30,59 @@ export class VouchersController {
   constructor(private readonly vouchersService: VouchersService) {}
 
   @Post('single')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('TEKNISI', 'SUPER_ADMIN')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Generate 1 voucher hotspot instant' })
   @ApiResponse({ status: 201, description: 'Voucher berhasil dibuat' })
-  async generateSingle(@Body() dto: GenerateSingleDto) {
-    return this.vouchersService.generateSingle(dto);
+  @ApiResponse({ status: 403, description: 'Owner dilarang / bukan router Anda' })
+  async generateSingle(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: GenerateSingleDto,
+  ) {
+    return this.vouchersService.generateSingle(dto, user);
   }
 
   @Post('batch')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('TEKNISI', 'SUPER_ADMIN')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Generate voucher massal secara background' })
   @ApiResponse({
     status: 202,
     description: 'Batch dimasukkan ke antrean worker',
   })
-  async generateBatch(@Body() dto: GenerateBatchDto) {
-    return this.vouchersService.generateBatch(dto);
+  async generateBatch(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: GenerateBatchDto,
+  ) {
+    return this.vouchersService.generateBatch(dto, user);
   }
 
   @Post('delete-bulk')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('TEKNISI', 'SUPER_ADMIN')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Hapus voucher secara massal (hanya UNUSED)' })
   @ApiResponse({ status: 200, description: 'Voucher berhasil dihapus' })
-  async deleteBulk(@Body() dto: { ids: string[] }) {
+  async deleteBulk(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: { ids: string[] },
+  ) {
     if (!dto.ids || dto.ids.length === 0) {
       return { success: false, message: 'Tidak ada voucher yang dipilih' };
     }
-    return this.vouchersService.deleteBulk(dto.ids);
+    return this.vouchersService.deleteBulk(dto.ids, user);
   }
 
   @Get()
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('TEKNISI', 'SUPER_ADMIN')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Ambil list semua voucher terbitan' })
   @ApiResponse({ status: 200, description: 'List voucher berhasil diambil' })
-  async findAll() {
-    return this.vouchersService.findAll();
+  async findAll(@CurrentUser() user: AuthUser) {
+    return this.vouchersService.findAll(user);
   }
 
   @Get('pdf/filtered')
@@ -88,15 +106,16 @@ export class VouchersController {
   }
 
   @Get(':id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('TEKNISI', 'SUPER_ADMIN')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Ambil detail voucher' })
   @ApiResponse({
     status: 200,
     description: 'Detail voucher berhasil diambil',
   })
-  async findOne(@Param('id') id: string) {
-    return this.vouchersService.findOne(id);
+  async findOne(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.vouchersService.findOne(id, user);
   }
 
   @Get('pdf/batch/:batchId')

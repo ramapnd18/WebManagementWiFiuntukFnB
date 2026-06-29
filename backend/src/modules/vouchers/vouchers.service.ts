@@ -15,6 +15,11 @@ import { VoucherQueueService } from './voucher-queue.service.js';
 import { ActivityLogService } from '../activity-log/activity-log.service.js';
 import { GenerateSingleDto } from './dto/generate-single.dto.js';
 import { GenerateBatchDto } from './dto/generate-batch.dto.js';
+import {
+  type AuthUser,
+  serverScopeWhere,
+  assertOwnerAccess,
+} from '../../common/scope.util.js';
 import PDFDocument from 'pdfkit';
 import * as QRCode from 'qrcode';
 
@@ -36,7 +41,7 @@ export class VouchersService {
     private readonly activityLogService: ActivityLogService,
   ) {}
 
-  async generateSingle(dto: GenerateSingleDto) {
+  async generateSingle(dto: GenerateSingleDto, user: AuthUser) {
     const { serverId, profileId, outletName, username, password } = dto;
 
     // 1. Cek router
@@ -48,6 +53,7 @@ export class VouchersService {
         `Router dengan ID ${serverId} tidak ditemukan`,
       );
     }
+    assertOwnerAccess(user, server.ownerId);
 
     // 2. Cek profil
     const profile = await this.prisma.hotspotProfile.findUnique({
@@ -116,7 +122,7 @@ export class VouchersService {
     return voucher;
   }
 
-  async generateBatch(dto: GenerateBatchDto) {
+  async generateBatch(dto: GenerateBatchDto, user: AuthUser) {
     const {
       serverId,
       profileId,
@@ -136,6 +142,7 @@ export class VouchersService {
         `Router dengan ID ${serverId} tidak ditemukan`,
       );
     }
+    assertOwnerAccess(user, server.ownerId);
 
     // 2. Cek profil
     const profile = await this.prisma.hotspotProfile.findUnique({
@@ -178,8 +185,9 @@ export class VouchersService {
     };
   }
 
-  async findAll() {
+  async findAll(user: AuthUser) {
     return this.prisma.voucher.findMany({
+      where: { server: serverScopeWhere(user) },
       include: {
         profile: { select: { name: true, rateLimit: true, validity: true } },
         server: { select: { name: true } },
@@ -188,7 +196,20 @@ export class VouchersService {
     });
   }
 
-  async findOne(id: string) {
+  async findOne(id: string, user: AuthUser) {
+    const voucher = await this.prisma.voucher.findUnique({
+      where: { id },
+      include: { profile: true, server: true },
+    });
+    if (!voucher) {
+      throw new NotFoundException(`Voucher dengan ID ${id} tidak ditemukan`);
+    }
+    assertOwnerAccess(user, voucher.server.ownerId);
+    return voucher;
+  }
+
+  /** Ambil voucher TANPA scoping — khusus generate PDF publik (struk/browser). */
+  private async findOneForPdf(id: string) {
     const voucher = await this.prisma.voucher.findUnique({
       where: { id },
       include: { profile: true, server: true },
@@ -423,7 +444,7 @@ export class VouchersService {
   }
 
   async getPdfForSingle(id: string) {
-    const voucher = await this.findOne(id);
+    const voucher = await this.findOneForPdf(id);
     return this.generatePdf([voucher]);
   }
 
@@ -455,7 +476,7 @@ export class VouchersService {
     return this.generatePdf(vouchers);
   }
 
-  async deleteBulk(ids: string[]) {
+  async deleteBulk(ids: string[], user: AuthUser) {
     // 1. Ambil data semua voucher berdasarkan ids
     const vouchers = await this.prisma.voucher.findMany({
       where: { id: { in: ids } },
@@ -464,6 +485,11 @@ export class VouchersService {
 
     if (vouchers.length === 0) {
       throw new NotFoundException('Tidak ada voucher yang ditemukan untuk dihapus');
+    }
+
+    // Scoping: semua voucher harus milik router user (else 403)
+    for (const v of vouchers) {
+      assertOwnerAccess(user, v.server.ownerId);
     }
 
     // 2. Validasi status harus UNUSED

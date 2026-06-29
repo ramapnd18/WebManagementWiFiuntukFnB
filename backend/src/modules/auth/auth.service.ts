@@ -1,5 +1,6 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { Role } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { LoginDto } from './dto/login.dto.js';
 import * as bcrypt from 'bcrypt';
@@ -11,61 +12,77 @@ export class AuthService {
     private jwtService: JwtService,
   ) {}
 
-  async validateAdmin(loginDto: LoginDto) {
+  async validateUser(loginDto: LoginDto) {
     const { email, password } = loginDto;
 
-    const admin = await this.prisma.admin.findUnique({
+    const user = await this.prisma.user.findUnique({
       where: { email },
     });
 
-    if (!admin) {
+    if (!user) {
       throw new UnauthorizedException('Email atau password salah');
     }
 
-    if (!admin.isActive) {
-      throw new UnauthorizedException('Akun admin dinonaktifkan');
+    if (!user.isActive) {
+      throw new UnauthorizedException('Akun dinonaktifkan');
     }
 
-    const isPasswordValid = await bcrypt.compare(password, admin.password);
+    const isPasswordValid = await bcrypt.compare(password, user.password);
     if (!isPasswordValid) {
       throw new UnauthorizedException('Email atau password salah');
     }
 
-    // Return admin without password
+    // Return user without password
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const { password: _, ...result } = admin;
+    const { password: _, ...result } = user;
     return result;
   }
 
-  login(admin: { id: string; email: string; name: string }) {
-    const payload = { sub: admin.id, email: admin.email };
+  login(user: {
+    id: string;
+    email: string;
+    name: string;
+    role: Role;
+    ownerId: string | null;
+  }) {
+    // role & ownerId disuntik ke JWT agar RolesGuard + scoping bisa baca dari token
+    const payload = {
+      sub: user.id,
+      email: user.email,
+      role: user.role,
+      ownerId: user.ownerId,
+    };
     return {
       accessToken: this.jwtService.sign(payload),
-      admin: {
-        id: admin.id,
-        email: admin.email,
-        name: admin.name,
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: user.role,
+        ownerId: user.ownerId,
       },
     };
   }
 
   async getProfile(id: string) {
-    const admin = await this.prisma.admin.findUnique({
+    const user = await this.prisma.user.findUnique({
       where: { id },
       select: {
         id: true,
         email: true,
         name: true,
+        role: true,
+        ownerId: true,
         isActive: true,
         createdAt: true,
         updatedAt: true,
       },
     });
 
-    if (!admin) {
-      throw new UnauthorizedException('Admin tidak ditemukan');
+    if (!user) {
+      throw new UnauthorizedException('Pengguna tidak ditemukan');
     }
 
-    return admin;
+    return user;
   }
 }

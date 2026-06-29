@@ -13,19 +13,43 @@ datasource db {
 // ADMIN
 // ─────────────────────────────────────────────────────────────────────────────
 
-model Admin {
+enum Role {
+  SUPER_ADMIN
+  OWNER
+  TEKNISI
+}
+
+model User {
   id        String   @id @default(cuid())
   email     String   @unique
-  password  String   // bcrypt hash
+  password  String // bcrypt hash
   name      String
+  role      Role     @default(OWNER)
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  logs     ActivityLog[]
+  // Self-relation Owner ↔ Teknisi (1 Owner : banyak Teknisi)
+  ownerId     String? // diisi hanya untuk TEKNISI → menunjuk Owner-nya
+  owner       User?   @relation("OwnerTechnicians", fields: [ownerId], references: [id], onDelete: Cascade)
+  technicians User[]  @relation("OwnerTechnicians")
+
+  // Kepemilikan router (hanya OWNER yang memiliki)
+  servers MikrotikServer[]
+
+  logs      ActivityLog[]
   aiReports AiReport[]
 
-  @@map("admins")
+  // Billing (langganan dimiliki OWNER)
+  subscriptions Subscription[]
+  payments      PaymentTransaction[]
+
+  // AI chat widget (riwayat percakapan)
+  chatSessions AiChatSession[]
+
+  @@index([ownerId])
+  @@index([role])
+  @@map("users")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -33,26 +57,30 @@ model Admin {
 // ─────────────────────────────────────────────────────────────────────────────
 
 model MikrotikServer {
-  id             String            @id @default(cuid())
-  name           String
-  host           String
-  port           Int               @default(8728)
-  username       String
-  password       String            // enkripsi saat implementasi
-  useSSL         Boolean           @default(false)
-  hotspotName    String?           // nama hotspot server di MikroTik (misal: hotspot1)
-  dnsName        String?           // DNS name login page captive portal (misal: hotspot.wifi.com)
-  lastStatus     ServerStatus      @default(UNKNOWN)
-  lastCheckedAt  DateTime?
-  createdAt      DateTime          @default(now())
-  updatedAt      DateTime          @updatedAt
+  id            String       @id @default(cuid())
+  ownerId       String // pemilik router = User(role OWNER)
+  name          String
+  host          String
+  port          Int          @default(8728)
+  username      String
+  password      String // enkripsi saat implementasi
+  useSSL        Boolean      @default(false)
+  hotspotName   String? // nama hotspot server di MikroTik (misal: hotspot1)
+  dnsName       String? // DNS name login page captive portal (misal: hotspot.wifi.com)
+  lastStatus    ServerStatus @default(UNKNOWN)
+  lastCheckedAt DateTime?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
 
-  profiles   HotspotProfile[]
-  vouchers   Voucher[]
-  logs       ActivityLog[]
-  aiReports  AiReport[]
-  posApiKeys PosApiKey[]
+  owner        User             @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  profiles     HotspotProfile[]
+  vouchers     Voucher[]
+  logs         ActivityLog[]
+  aiReports    AiReport[]
+  posApiKeys   PosApiKey[]
+  chatSessions AiChatSession[]
 
+  @@index([ownerId])
   @@map("mikrotik_servers")
 }
 
@@ -67,18 +95,18 @@ enum ServerStatus {
 // ─────────────────────────────────────────────────────────────────────────────
 
 model HotspotProfile {
-  id             String         @id @default(cuid())
+  id             String   @id @default(cuid())
   serverId       String
   name           String
-  rateLimit      String         // contoh: "2M/2M"
-  sessionTimeout String?        // contoh: "1h", "8h"
-  idleTimeout    String?        // contoh: "30m"
-  sharedUsers    Int            @default(1)
-  validity       String?        // contoh: "1d" (durasi tampil di voucher)
+  rateLimit      String // contoh: "2M/2M"
+  sessionTimeout String? // contoh: "1h", "8h"
+  idleTimeout    String? // contoh: "30m"
+  sharedUsers    Int      @default(1)
+  validity       String? // contoh: "1d" (durasi tampil di voucher)
   description    String?
-  syncedToRouter Boolean        @default(false)
-  createdAt      DateTime       @default(now())
-  updatedAt      DateTime       @updatedAt
+  syncedToRouter Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
   server   MikrotikServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
   vouchers Voucher[]
@@ -92,18 +120,18 @@ model HotspotProfile {
 // ─────────────────────────────────────────────────────────────────────────────
 
 model Voucher {
-  id          String        @id @default(cuid())
-  serverId    String
-  profileId   String
-  username    String        @unique
-  password    String
-  status      VoucherStatus @default(UNUSED)
-  batchId     String?       // ID batch jika dibuat secara batch
-  outletName  String?
-  usedAt      DateTime?
-  expiredAt   DateTime?
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
+  id         String        @id @default(cuid())
+  serverId   String
+  profileId  String
+  username   String        @unique
+  password   String
+  status     VoucherStatus @default(UNUSED)
+  batchId    String? // ID batch jika dibuat secara batch
+  outletName String?
+  usedAt     DateTime?
+  expiredAt  DateTime?
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
 
   server  MikrotikServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
   profile HotspotProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
@@ -127,18 +155,18 @@ enum VoucherStatus {
 // ─────────────────────────────────────────────────────────────────────────────
 
 model AiReport {
-  id          String   @id @default(cuid())
-  serverId    String
-  adminId     String?
-  provider    String   // openai | anthropic | gemini
-  configJson  String   // konfigurasi MikroTik yang dianalisis (JSON string)
-  resultMd    String   // hasil analisis dalam format Markdown
-  status      AiReportStatus @default(PENDING)
+  id           String         @id @default(cuid())
+  serverId     String
+  userId       String?
+  provider     String // openai | anthropic | gemini
+  configJson   String // konfigurasi MikroTik yang dianalisis (JSON string)
+  resultMd     String // hasil analisis dalam format Markdown
+  status       AiReportStatus @default(PENDING)
   errorMessage String?
-  createdAt   DateTime @default(now())
+  createdAt    DateTime       @default(now())
 
   server MikrotikServer @relation(fields: [serverId], references: [id], onDelete: Cascade)
-  admin  Admin?         @relation(fields: [adminId], references: [id])
+  user   User?          @relation(fields: [userId], references: [id])
 
   @@index([serverId])
   @@map("ai_reports")
@@ -151,24 +179,62 @@ enum AiReportStatus {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// AI CHAT WIDGET (riwayat percakapan multi-turn)
+// ─────────────────────────────────────────────────────────────────────────────
+
+model AiChatSession {
+  id        String   @id @default(cuid())
+  userId    String // pemilik percakapan
+  serverId  String? // konteks router (opsional)
+  title     String? // ringkasan/judul (dari pertanyaan pertama)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  server   MikrotikServer? @relation(fields: [serverId], references: [id], onDelete: SetNull)
+  messages AiChatMessage[]
+
+  @@index([userId])
+  @@map("ai_chat_sessions")
+}
+
+model AiChatMessage {
+  id        String   @id @default(cuid())
+  sessionId String
+  role      ChatRole
+  content   String
+  createdAt DateTime @default(now())
+
+  session AiChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId])
+  @@map("ai_chat_messages")
+}
+
+enum ChatRole {
+  USER
+  ASSISTANT
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // ACTIVITY LOG
 // ─────────────────────────────────────────────────────────────────────────────
 
 model ActivityLog {
-  id        String      @id @default(cuid())
-  adminId   String?
+  id        String    @id @default(cuid())
+  userId    String?
   serverId  String?
   action    LogAction
-  entity    String?     // nama entitas yang terpengaruh (Voucher, Server, dll)
-  entityId  String?     // ID entitas
-  detail    String?     // detail tambahan (JSON string atau teks)
+  entity    String? // nama entitas yang terpengaruh (Voucher, Server, dll)
+  entityId  String? // ID entitas
+  detail    String? // detail tambahan (JSON string atau teks)
   ipAddress String?
-  createdAt DateTime    @default(now())
+  createdAt DateTime  @default(now())
 
-  admin  Admin?         @relation(fields: [adminId], references: [id])
+  user   User?           @relation(fields: [userId], references: [id])
   server MikrotikServer? @relation(fields: [serverId], references: [id], onDelete: SetNull)
 
-  @@index([adminId])
+  @@index([userId])
   @@index([serverId])
   @@index([action])
   @@index([createdAt])
@@ -208,6 +274,12 @@ enum LogAction {
   AI_ANALYSIS_COMPLETED
   AI_ANALYSIS_FAILED
   AI_ANALYSIS_DELETED
+
+  // Billing
+  PAYMENT_INITIATED
+  PAYMENT_RECEIVED
+  PAYMENT_FAILED
+  SUBSCRIPTION_ACTIVATED
 
   // Error
   ROUTER_CONNECTION_FAILED
@@ -257,4 +329,78 @@ model PosTransaction {
 enum PosTxStatus {
   SUCCESS
   FAILED
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// BILLING — PAKET, LANGGANAN, PEMBAYARAN (Duitku)
+// ─────────────────────────────────────────────────────────────────────────────
+
+model Plan {
+  id           String   @id @default(cuid())
+  code         String   @unique // stabil utk lookup: FREE | STANDARD
+  name         String // tampilan: "Gratis" | "Standar"
+  maxRouters   Int // batas jumlah router
+  price        Int // harga dalam Rupiah (0 = gratis)
+  durationDays Int? // masa berlaku; null = tanpa kadaluarsa (paket gratis)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  subscriptions Subscription[]
+  payments      PaymentTransaction[]
+
+  @@map("plans")
+}
+
+model Subscription {
+  id        String             @id @default(cuid())
+  userId    String // Owner pemilik langganan
+  planId    String
+  status    SubscriptionStatus @default(ACTIVE)
+  startedAt DateTime           @default(now())
+  expiredAt DateTime? // null = tak kadaluarsa (paket gratis)
+  createdAt DateTime           @default(now())
+  updatedAt DateTime           @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan Plan @relation(fields: [planId], references: [id])
+
+  @@index([userId])
+  @@index([status])
+  @@map("subscriptions")
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  EXPIRED
+  CANCELLED
+}
+
+model PaymentTransaction {
+  id              String        @id @default(cuid())
+  merchantOrderId String        @unique // dikirim ke Duitku — kunci idempotensi
+  userId          String // Owner pembayar
+  planId          String
+  amount          Int // Rupiah
+  status          PaymentStatus @default(PENDING)
+  duitkuReference String? // reference dari Duitku
+  paymentUrl      String? // URL halaman bayar
+  paymentMethod   String?
+  paidAt          DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan Plan @relation(fields: [planId], references: [id])
+
+  @@index([userId])
+  @@index([status])
+  @@map("payment_transactions")
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  EXPIRED
 }

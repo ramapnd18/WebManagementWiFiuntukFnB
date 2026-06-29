@@ -12,33 +12,101 @@ const adapter = new PrismaPg(pool);
 const prisma = new PrismaClient({ adapter });
 
 async function main() {
-  console.log('🌱 Seeding database...');
+  console.log('🌱 Seeding database (RBAC 3 role)...');
 
-  // ─── Admin Default ────────────────────────────────────────────────────────
-  const existingAdmin = await prisma.admin.findUnique({
+  const hash = (pw: string) => bcrypt.hash(pw, 12);
+
+  // ─── 1. Super Admin (operator platform) ─────────────────────────────────────
+  const superAdmin = await prisma.user.upsert({
     where: { email: 'admin@wifimanagement.local' },
+    update: { role: 'SUPER_ADMIN', ownerId: null },
+    create: {
+      email: 'admin@wifimanagement.local',
+      password: await hash('admin123'),
+      name: 'Super Admin',
+      role: 'SUPER_ADMIN',
+      isActive: true,
+    },
   });
 
-  if (!existingAdmin) {
-    const hashedPassword = await bcrypt.hash('admin123', 12);
-    const admin = await prisma.admin.create({
+  // ─── 2. Owner (pemilik bisnis FnB) ──────────────────────────────────────────
+  const owner = await prisma.user.upsert({
+    where: { email: 'owner@wifimanagement.local' },
+    update: { role: 'OWNER', ownerId: null },
+    create: {
+      email: 'owner@wifimanagement.local',
+      password: await hash('owner123'),
+      name: 'Owner Demo',
+      role: 'OWNER',
+      isActive: true,
+    },
+  });
+
+  // ─── 3. Teknisi (terikat ke Owner di atas) ──────────────────────────────────
+  const teknisi = await prisma.user.upsert({
+    where: { email: 'teknisi@wifimanagement.local' },
+    update: { role: 'TEKNISI', ownerId: owner.id },
+    create: {
+      email: 'teknisi@wifimanagement.local',
+      password: await hash('teknisi123'),
+      name: 'Teknisi Demo',
+      role: 'TEKNISI',
+      ownerId: owner.id,
+      isActive: true,
+    },
+  });
+
+  // ─── 4. Paket Langganan (Plan) ──────────────────────────────────────────────
+  const freePlan = await prisma.plan.upsert({
+    where: { code: 'FREE' },
+    update: { name: 'Gratis', maxRouters: 1, price: 0, durationDays: null },
+    create: {
+      code: 'FREE',
+      name: 'Gratis',
+      maxRouters: 1,
+      price: 0,
+      durationDays: null, // tanpa kadaluarsa
+    },
+  });
+  await prisma.plan.upsert({
+    where: { code: 'STANDARD' },
+    update: { name: 'Standar', maxRouters: 5, price: 50000, durationDays: 30 },
+    create: {
+      code: 'STANDARD',
+      name: 'Standar',
+      maxRouters: 5,
+      price: 50000, // Rp50.000 (placeholder, bisa diubah)
+      durationDays: 30,
+    },
+  });
+
+  // ─── 5. Langganan Gratis default untuk Owner demo ───────────────────────────
+  const existingSub = await prisma.subscription.findFirst({
+    where: { userId: owner.id },
+  });
+  if (!existingSub) {
+    await prisma.subscription.create({
       data: {
-        email: 'admin@wifimanagement.local',
-        password: hashedPassword,
-        name: 'Super Admin',
-        isActive: true,
+        userId: owner.id,
+        planId: freePlan.id,
+        status: 'ACTIVE',
+        expiredAt: null,
       },
     });
-    console.log(`✅ Admin dibuat: ${admin.email}`);
-    console.log(`   Password default: admin123 (GANTI SEGERA!)`);
-  } else {
-    console.log(`ℹ️  Admin sudah ada: ${existingAdmin.email}`);
   }
 
-  console.log('\n✨ Seeding selesai!');
-  console.log('\n📌 Login credentials:');
-  console.log('   Email   : admin@wifimanagement.local');
-  console.log('   Password: admin123');
+  console.log('✅ Seeding selesai!');
+  console.log('\n📌 Akun default (GANTI password sebelum produksi):');
+  console.table([
+    { role: 'SUPER_ADMIN', email: superAdmin.email, password: 'admin123' },
+    { role: 'OWNER', email: owner.email, password: 'owner123' },
+    {
+      role: 'TEKNISI',
+      email: teknisi.email,
+      password: 'teknisi123',
+      ownerId: teknisi.ownerId,
+    },
+  ]);
 }
 
 main()

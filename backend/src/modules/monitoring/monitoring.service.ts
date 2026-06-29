@@ -5,6 +5,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { MikrotikService } from '../mikrotik/mikrotik.service.js';
+import { type AuthUser, assertOwnerAccess } from '../../common/scope.util.js';
 
 @Injectable()
 export class MonitoringService {
@@ -64,7 +65,7 @@ export class MonitoringService {
     }));
   }
 
-  private async getServerOrThrow(serverId: string) {
+  private async getServerOrThrow(serverId: string, user: AuthUser) {
     const server = await this.prisma.mikrotikServer.findUnique({
       where: { id: serverId },
     });
@@ -73,6 +74,8 @@ export class MonitoringService {
         `Server MikroTik dengan ID "${serverId}" tidak ditemukan`,
       );
     }
+    // Scoping: hanya boleh memantau router milik sendiri
+    assertOwnerAccess(user, server.ownerId);
     return server;
   }
 
@@ -80,8 +83,8 @@ export class MonitoringService {
    * Snapshot monitoring (active + resources + traffic) dalam SATU koneksi router.
    * Optimasi: 1 login + 3 perintah, menggantikan 3 panggilan terpisah dari dashboard.
    */
-  async getSnapshot(serverId: string) {
-    const server = await this.getServerOrThrow(serverId);
+  async getSnapshot(serverId: string, user: AuthUser) {
+    const server = await this.getServerOrThrow(serverId, user);
     try {
       const snap = await this.mikrotikService.getMonitoringSnapshot(serverId);
       return {
@@ -97,8 +100,8 @@ export class MonitoringService {
   /**
    * Mengambil daftar pengguna aktif di Hotspot secara real-time.
    */
-  async getActiveUsers(serverId: string) {
-    await this.getServerOrThrow(serverId);
+  async getActiveUsers(serverId: string, user: AuthUser) {
+    await this.getServerOrThrow(serverId, user);
     try {
       const activeRaw = await this.mikrotikService.getActiveUsers(serverId);
       return this.mapActiveUsers(activeRaw);
@@ -112,8 +115,8 @@ export class MonitoringService {
   /**
    * Mengambil statistik pemakaian hardware / resource sistem dari router MikroTik secara real-time.
    */
-  async getRouterResources(serverId: string) {
-    const server = await this.getServerOrThrow(serverId);
+  async getRouterResources(serverId: string, user: AuthUser) {
+    const server = await this.getServerOrThrow(serverId, user);
     try {
       const resources = await this.mikrotikService.getSystemResource(serverId);
       return this.mapResources(resources, serverId, server.name);
@@ -127,8 +130,8 @@ export class MonitoringService {
   /**
    * Mengambil statistik traffic dari semua interface router MikroTik secara real-time.
    */
-  async getRouterTraffic(serverId: string) {
-    await this.getServerOrThrow(serverId);
+  async getRouterTraffic(serverId: string, user: AuthUser) {
+    await this.getServerOrThrow(serverId, user);
     try {
       const interfacesRaw = await this.mikrotikService.getInterfaces(serverId);
       return this.mapTraffic(interfacesRaw);

@@ -20,10 +20,16 @@ import { ProfilesService } from './profiles.service.js';
 import { CreateProfileDto } from './dto/create-profile.dto.js';
 import { UpdateProfileDto } from './dto/update-profile.dto.js';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard.js';
+import { RolesGuard } from '../auth/guards/roles.guard.js';
+import { Roles } from '../auth/decorators/roles.decorator.js';
+import { CurrentUser } from '../auth/decorators/current-user.decorator.js';
+import { type AuthUser } from '../../common/scope.util.js';
 
+// Profile = konfigurasi teknis → hanya TEKNISI & SUPER_ADMIN. Owner → 403.
 @ApiTags('Profiles')
 @ApiBearerAuth('access-token')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('TEKNISI', 'SUPER_ADMIN')
 @Controller('profiles')
 export class ProfilesController {
   constructor(private readonly profilesService: ProfilesService) {}
@@ -41,16 +47,20 @@ export class ProfilesController {
     description: 'Data input tidak valid atau duplikat',
   })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
-  async create(@Body() createProfileDto: CreateProfileDto) {
-    return this.profilesService.create(createProfileDto);
+  @ApiResponse({ status: 403, description: 'Owner dilarang / bukan router Anda' })
+  async create(
+    @CurrentUser() user: AuthUser,
+    @Body() createProfileDto: CreateProfileDto,
+  ) {
+    return this.profilesService.create(createProfileDto, user);
   }
 
   @Get()
   @ApiOperation({ summary: 'Ambil semua profil hotspot' })
   @ApiResponse({ status: 200, description: 'Profil berhasil diambil' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
-  async findAll() {
-    return this.profilesService.findAll();
+  async findAll(@CurrentUser() user: AuthUser) {
+    return this.profilesService.findAll(user);
   }
 
   @Get(':id')
@@ -58,8 +68,8 @@ export class ProfilesController {
   @ApiResponse({ status: 200, description: 'Profil berhasil ditemukan' })
   @ApiResponse({ status: 404, description: 'Profil tidak ditemukan' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
-  async findOne(@Param('id') id: string) {
-    return this.profilesService.findOne(id);
+  async findOne(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.profilesService.findOne(id, user);
   }
 
   @Patch(':id')
@@ -70,10 +80,11 @@ export class ProfilesController {
   @ApiResponse({ status: 404, description: 'Profil tidak ditemukan' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   async update(
+    @CurrentUser() user: AuthUser,
     @Param('id') id: string,
     @Body() updateProfileDto: UpdateProfileDto,
   ) {
-    return this.profilesService.update(id, updateProfileDto);
+    return this.profilesService.update(id, updateProfileDto, user);
   }
 
   @Delete(':id')
@@ -83,8 +94,8 @@ export class ProfilesController {
   @ApiResponse({ status: 200, description: 'Profil berhasil dihapus' })
   @ApiResponse({ status: 404, description: 'Profil tidak ditemukan' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
-  async remove(@Param('id') id: string) {
-    return this.profilesService.remove(id);
+  async remove(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.profilesService.remove(id, user);
   }
 
   @Post('sync/:serverId')
@@ -99,7 +110,10 @@ export class ProfilesController {
   })
   @ApiResponse({ status: 404, description: 'Router tidak ditemukan' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
-  async syncFromRouter(@Param('serverId') serverId: string) {
-    return this.profilesService.syncFromRouter(serverId);
+  async syncFromRouter(
+    @CurrentUser() user: AuthUser,
+    @Param('serverId') serverId: string,
+  ) {
+    return this.profilesService.syncFromRouter(serverId, user);
   }
 }

@@ -35,8 +35,8 @@ export class AuthController {
     description: 'Email atau password salah / Akun dinonaktifkan',
   })
   async login(@Body() loginDto: LoginDto) {
-    const admin = await this.authService.validateAdmin(loginDto);
-    return this.authService.login(admin);
+    const user = await this.authService.validateUser(loginDto);
+    return this.authService.login(user);
   }
 
   @Get('me')
@@ -48,7 +48,7 @@ export class AuthController {
     status: 401,
     description: 'Token tidak valid atau tidak disertakan',
   })
-  async getProfile(@CurrentUser() admin: { id: string; email: string }) {
-    return this.authService.getProfile(admin.id);
+  async getProfile(@CurrentUser() user: { id: string; email: string }) {
+    return this.authService.getProfile(user.id);
   }
 }
