@@ -70,7 +70,7 @@ pnpm lint              # next lint
 ### Prasyarat
 - PostgreSQL aktif (default `DATABASE_URL` port `5433`, DB `wifi_mgmt_db`)
 - Redis aktif (default `localhost:6379`) untuk BullMQ
-- MikroTik (CHR/fisik) dengan **REST API aktif** (`/ip/service` → `www` atau `www-ssl`)
+- MikroTik (CHR/fisik) dengan **API service aktif** (`/ip/service` → `api` atau `api-ssl`, port 8728/8729)
 
 ---
 
@@ -84,8 +84,9 @@ pnpm lint              # next lint
   + `mikrotik` (shared, global) + `prisma` (global).
 - **ConfigModule** global memuat 5 file config: `app`, `database`, `jwt`, `redis`, `ai`.
 - Validasi global via `ValidationPipe` (`whitelist`, `forbidNonWhitelisted`, `transform`).
-- **Integrasi MikroTik pakai RouterOS REST API** (`http(s)://host:port/rest/...`) — BUKAN
-  binary API port 8728/8729. Auth Basic. Lihat `MikrotikService`.
+- **Integrasi MikroTik pakai RouterOS API binary** via library `routeros-client` (port **8728**,
+  atau **8729** TLS bila `useSSL`) — BUKAN REST API `/rest/...`. Mendukung RouterOS v6 & v7.
+  Pola koneksi stateless (connect→write→close). Lihat `MikrotikService`.
 
 ### Frontend
 - **App Router** dengan route group: `(auth)` untuk login, `(dashboard)` untuk panel.
@@ -112,7 +113,7 @@ pnpm lint              # next lint
 Email    : admin@wifimanagement.local
 Password : admin123
 ```
-POS API key default (jika `POS_API_KEY` tidak diset): `pos_secret_key_123` (header `x-api-key`).
+POS API key: dibuat **per-outlet** via `POST /api/pos-keys` (butuh JWT); key mentah tampil **sekali**, tersimpan sebagai hash sha256. Dipakai POS lewat header `x-api-key`. Tidak ada key default global.
 
 ---
 
@@ -120,11 +121,11 @@ POS API key default (jika `POS_API_KEY` tidak diset): `pos_secret_key_123` (head
 
 > Didokumentasikan agar tidak terlupa — detail lengkap & status di `TODO.md`.
 
-- **Password router MikroTik disimpan plaintext** di DB (schema menandai `// enkripsi saat implementasi`). Belum dienkripsi.
-- **`AiController` belum dipasang `JwtAuthGuard`** — endpoint AI saat ini publik.
+- ~~Password router MikroTik plaintext~~ → **sudah dienkripsi AES-256-GCM** at-rest (`common/crypto.util.ts`, `encryptSecret`), di-strip dari response. Butuh `MIKROTIK_ENC_KEY` (64-hex). Komentar `// enkripsi saat implementasi` di schema tinggal sisa, boleh dibersihkan.
+- ~~`AiController` belum di-guard~~ → **sudah** `@UseGuards(JwtAuthGuard, RolesGuard)` + `@Roles`. Tidak lagi publik.
 - **Beberapa endpoint voucher PDF publik** (by design, agar bisa dibuka langsung dari browser/struk).
-- **`.env.example` belum memuat `OPENROUTER_API_KEY` dan `POS_API_KEY`** padahal dipakai kode.
-- **Monitoring real-time pakai polling**, belum WebSocket (target brief < 5 detik).
+- ~~`.env.example` belum ada `OPENROUTER_API_KEY`/`POS_API_KEY`~~ → `OPENROUTER_API_KEY` & `MIKROTIK_ENC_KEY` **sudah** ada. `POS_API_KEY` **usang**: POS kini pakai API key **per-outlet** tersimpan di DB (`PosApiKey`, hash sha256) via `/api/pos-keys`, bukan 1 env global.
+- **Monitoring real-time pakai polling** (klien narik per interval), belum push. Target brief < 5 detik → arah lanjut **pola hybrid** (backend polling router + diff, push ke klien via WebSocket/SSE hanya saat berubah). Detail: `doc/spec/ARSITEKTUR.md` §10.1.
 - **Frontend belum punya halaman `/pos`** walau item nav-nya ada di sidebar.
 
 ---
@@ -133,6 +134,7 @@ POS API key default (jika `POS_API_KEY` tidak diset): `pos_secret_key_123` (head
 
 | File | Isi |
 |------|-----|
+| `doc/spec/` | **Dokumen rekayasa backend**: `PRD.md`, `SRS.md`, `SDD.md`, `ARSITEKTUR.md` (index di `README.md`) |
 | `Backend.md` | Arsitektur backend, skema DB, service, integrasi MikroTik |
 | `Frontend.md` | Struktur halaman, state, komponen, alur UI |
 | `Api.md` | Referensi lengkap semua endpoint REST |
